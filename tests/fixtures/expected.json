@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "tool": "kira-protein-longevity-analysis",
+  "env": {
+    "ph": 3.0,
+    "ros": "Normal",
+    "temp_c": 37.0
+  },
+  "results": [
+    {
+      "protein_id": "simple",
+      "length": 3,
+      "chains": 1,
+      "robustness": {
+        "score": 0.44,
+        "delta_vs_neutral": -0.219,
+        "verdict": "REVIEW"
+      },
+      "reasons": [
+        {
+          "tag": "input:insufficient_atoms",
+          "value": 1.0
+        },
+        {
+          "tag": "ph:risk_combined",
+          "value": 0.875,
+          "details": {
+            "contribution": 0.219,
+            "electrostatic_risk": 0.549,
+            "salt_bridge_loss_fraction": 0.875
+          }
+        },
+        {
+          "tag": "packing:low_core_packing",
+          "value": 0.787,
+          "details": { "contribution": 0.197 }
+        },
+        {
+          "tag": "temp:sensitivity",
+          "value": 0.047,
+          "details": { "contribution": 0.005 }
+        },
+        {
+          "tag": "ph:salt_bridge_loss",
+          "value": 0.875,
+          "details": { "lost": 315, "total": 360 }
+        },
+        {
+          "tag": "ros:oxidation_exposed",
+          "value": 0.0,
+          "details": { "contribution": 0.0 }
+        },
+        {
+          "tag": "strain:high_turn_strain",
+          "value": 0.0,
+          "details": { "contribution": 0.0 }
+        },
+        {
+          "tag": "surface:exposed_hydrophobic_load",
+          "value": 0.0,
+          "details": { "contribution": 0.0 }
+        }
+      ],
+      "hotspots_topk": [
+        {
+          "chain": "A",
+          "res_idx": 1,
+          "aa": "K",
+          "fragility": 0.297,
+          "flags": ["salt_bridge_loss"]
+        },
+        {
+          "chain": "A",
+          "res_idx": 2,
+          "aa": "D",
+          "fragility": 0.297,
+          "flags": ["salt_bridge_loss"]
+        },
+        {
+          "chain": "A",
+          "res_idx": 3,
+          "aa": "G",
+          "fragility": 0.197,
+          "flags": []
+        }
+      ],
+      "hotspot_segments": [],
+      "residues": [
+        {
+          "chain": "A",
+          "res_idx": 1,
+          "aa": "K",
+          "fragility": 0.297,
+          "flags": ["salt_bridge_loss"]
+        },
+        {
+          "chain": "A",
+          "res_idx": 2,
+          "aa": "D",
+          "fragility": 0.297,
+          "flags": ["salt_bridge_loss"]
+        },
+        {
+          "chain": "A",
+          "res_idx": 3,
+          "aa": "G",
+          "fragility": 0.197,
+          "flags": []
+        }
+      ]
+    }
+  ]
+}
