@@ -29,7 +29,7 @@ rayon = "1"
 memmap2 = { version = "0.9", optional = true }
 rustc-hash = "1"
 num_cpus = "1"
-kira-mmcif = "*"
+kira-mmcif = ">=0.1.0"
 
 [features]
 default = []
