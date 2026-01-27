@@ -42,7 +42,7 @@ Options:
 - Deterministic output for the same inputs.
 
 
-# Sample output (for hen egg-white lysozyme)
+## Sample output (for hen egg-white lysozyme)
 
 ```
 .\target\release\kira-protein-longevity-analysis.exe  analyze --input 1LYZ.cif --ph 4.5 --ros normal --temp-c 37 --short
