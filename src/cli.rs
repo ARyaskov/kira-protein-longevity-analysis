@@ -1,5 +1,9 @@
 use clap::{Parser, Subcommand, ValueEnum};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
+
+use crate::model::RosLevel;
+use crate::simd::dispatch::BackendRequest;
 
 #[derive(Parser, Debug, Clone)]
 #[command(name = "kira-protein-longevity-analysis")]
@@ -16,6 +20,12 @@ pub enum Commands {
     Analyze(AnalyzeArgs),
     #[command(about = "Print version")]
     Version,
+}
+
+fn default_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
 }
 
 #[derive(Parser, Debug, Clone)]
@@ -35,7 +45,7 @@ pub struct AnalyzeArgs {
     #[arg(long, default_value_t = 37.0)]
     pub temp_c: f32,
 
-    #[arg(long, value_name = "N", default_value_t = num_cpus::get())]
+    #[arg(long, value_name = "N", default_value_t = default_threads())]
     pub threads: usize,
 
     #[arg(long, value_enum, default_value_t = BackendArg::Simd)]
@@ -71,4 +81,23 @@ pub enum BackendArg {
 pub enum OutputFormatArg {
     Json,
     Tsv,
+}
+
+impl From<RosLevelArg> for RosLevel {
+    fn from(value: RosLevelArg) -> Self {
+        match value {
+            RosLevelArg::Low => RosLevel::Low,
+            RosLevelArg::Normal => RosLevel::Normal,
+            RosLevelArg::High => RosLevel::High,
+        }
+    }
+}
+
+impl From<BackendArg> for BackendRequest {
+    fn from(value: BackendArg) -> Self {
+        match value {
+            BackendArg::Scalar => BackendRequest::Scalar,
+            BackendArg::Simd => BackendRequest::Simd,
+        }
+    }
 }

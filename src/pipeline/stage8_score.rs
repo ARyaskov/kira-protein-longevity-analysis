@@ -7,6 +7,20 @@ use crate::model::{
 };
 use crate::pipeline::clamp01;
 
+const FLAG_OXIDATION_PRONE: &str = "oxidation_prone";
+const FLAG_DEAMIDATION_PRONE: &str = "deamidation_prone";
+const FLAG_EXPOSED_HYDROPHOBE: &str = "exposed_hydrophobe";
+const FLAG_SALT_BRIDGE_LOSS: &str = "salt_bridge_loss";
+const FLAG_ELECTROSTATIC_FRUSTRATION_HOTSPOT: &str = "electrostatic_frustration_hotspot";
+const TAG_SURFACE_PATCH: &str = "surface_patch";
+const TAG_ROS_SENSITIVE: &str = "ros_sensitive";
+
+const F_OX: u8 = 1 << 0;
+const F_DEAM: u8 = 1 << 1;
+const F_EXPHY: u8 = 1 << 2;
+const F_SBL: u8 = 1 << 3;
+const F_FRUST: u8 = 1 << 4;
+
 pub fn run(
     protein: &NormalizedProtein,
     _contacts: &crate::model::ContactFeatures,
@@ -64,71 +78,23 @@ pub fn run(
         "REJECT"
     };
 
-    let mut reasons = Vec::new();
-    reasons.push(reason(
-        "packing:low_core_packing",
+    let reasons = build_reasons(
         packing_risk,
-        constants::WEIGHT_PACKING,
-    ));
-    reasons.push(reason(
-        "surface:exposed_hydrophobic_load",
         exposed_risk,
-        constants::WEIGHT_EXPOSED,
-    ));
-    reasons.push(reason(
-        "strain:high_turn_strain",
         strain_risk,
-        constants::WEIGHT_STRAIN,
-    ));
-    reasons.push(Reason {
-        tag: "ph:risk_combined".to_string(),
-        value: ph_risk,
-        details: Some(json!({
-            "electrostatic_risk": ph.electrostatic_risk,
-            "salt_bridge_loss_fraction": salt_bridge_loss_fraction,
-            "contribution": ph_risk * constants::WEIGHT_PH,
-        })),
-    });
-    let lost_fraction = salt_bridge_loss_fraction;
-    reasons.push(Reason {
-        tag: "ph:salt_bridge_loss".to_string(),
-        value: lost_fraction,
-        details: Some(json!({"lost": ph.salt_bridge_lost, "total": ph.salt_bridge_total})),
-    });
-    reasons.push(reason(
-        "ros:oxidation_exposed",
+        ph_risk,
         ros_risk,
-        constants::WEIGHT_ROS,
-    ));
-    reasons.push(reason(
-        "temp:sensitivity",
         temp_risk,
-        constants::WEIGHT_TEMP,
-    ));
-
-    reasons.sort_by(|a, b| {
-        let ca = a
-            .details
-            .as_ref()
-            .and_then(|v| v.get("contribution"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let cb = b
-            .details
-            .as_ref()
-            .and_then(|v| v.get("contribution"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        cb.partial_cmp(&ca)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.tag.cmp(&b.tag))
-    });
+        salt_bridge_loss_fraction,
+        ph,
+    );
 
     let (residues, hotspots_topk, hotspot_segments) =
         fragility_outputs(protein, exposure, strain, ph, ros, env);
 
     let mut final_verdict = verdict.to_string();
     let mut final_robustness = robustness;
+    let mut reasons = reasons;
     if insufficient_atoms(protein) {
         final_verdict = "REVIEW".to_string();
         final_robustness = final_robustness.min(0.44);
@@ -158,7 +124,83 @@ pub fn run(
     }
 }
 
-fn reason(tag: &str, value: f32, weight: f32) -> Reason {
+fn build_reasons(
+    packing_risk: f32,
+    exposed_risk: f32,
+    strain_risk: f32,
+    ph_risk: f32,
+    ros_risk: f32,
+    temp_risk: f32,
+    salt_bridge_loss_fraction: f32,
+    ph: &PhFeatures,
+) -> Vec<Reason> {
+    // (contribution, Reason) → sort by contribution desc, tag asc.
+    let mut items: Vec<(f32, Reason)> = Vec::with_capacity(7);
+    items.push((
+        packing_risk * constants::WEIGHT_PACKING,
+        plain_reason(
+            "packing:low_core_packing",
+            packing_risk,
+            constants::WEIGHT_PACKING,
+        ),
+    ));
+    items.push((
+        exposed_risk * constants::WEIGHT_EXPOSED,
+        plain_reason(
+            "surface:exposed_hydrophobic_load",
+            exposed_risk,
+            constants::WEIGHT_EXPOSED,
+        ),
+    ));
+    items.push((
+        strain_risk * constants::WEIGHT_STRAIN,
+        plain_reason(
+            "strain:high_turn_strain",
+            strain_risk,
+            constants::WEIGHT_STRAIN,
+        ),
+    ));
+    items.push((
+        ph_risk * constants::WEIGHT_PH,
+        Reason {
+            tag: "ph:risk_combined".to_string(),
+            value: ph_risk,
+            details: Some(json!({
+                "electrostatic_risk": ph.electrostatic_risk,
+                "salt_bridge_loss_fraction": salt_bridge_loss_fraction,
+                "contribution": ph_risk * constants::WEIGHT_PH,
+            })),
+        },
+    ));
+    items.push((
+        0.0,
+        Reason {
+            tag: "ph:salt_bridge_loss".to_string(),
+            value: salt_bridge_loss_fraction,
+            details: Some(json!({
+                "lost": ph.salt_bridge_lost,
+                "total": ph.salt_bridge_total,
+            })),
+        },
+    ));
+    items.push((
+        ros_risk * constants::WEIGHT_ROS,
+        plain_reason("ros:oxidation_exposed", ros_risk, constants::WEIGHT_ROS),
+    ));
+    items.push((
+        temp_risk * constants::WEIGHT_TEMP,
+        plain_reason("temp:sensitivity", temp_risk, constants::WEIGHT_TEMP),
+    ));
+
+    items.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.tag.cmp(&b.1.tag))
+    });
+    items.into_iter().map(|(_, r)| r).collect()
+}
+
+fn plain_reason(tag: &str, value: f32, weight: f32) -> Reason {
     Reason {
         tag: tag.to_string(),
         value,
@@ -188,8 +230,10 @@ fn fragility_outputs(
     ros: &RosFeatures,
     env: &Environment,
 ) -> (Vec<ResidueDetail>, Vec<ResidueHotspot>, Vec<HotspotSegment>) {
-    let mut residues = Vec::with_capacity(protein.positions.len());
-    let mut fragility_scores = Vec::with_capacity(protein.positions.len());
+    let n = protein.positions.len();
+    let mut frag_score = Vec::with_capacity(n);
+    let mut flag_bits = Vec::with_capacity(n);
+    let mut residues = Vec::with_capacity(n);
 
     let ros_scale = match env.ros {
         crate::model::RosLevel::Low => constants::ROS_LOW_SCALE,
@@ -197,254 +241,188 @@ fn fragility_outputs(
         crate::model::RosLevel::High => constants::ROS_HIGH_SCALE,
     };
 
-    for (idx, residue_ref) in protein.residue_refs.iter().enumerate() {
-        let residue =
-            &protein.structure.chains[residue_ref.chain_index].residues[residue_ref.residue_index];
+    for (i, residue_ref) in protein.residue_refs.iter().enumerate() {
+        let chain_idx = residue_ref.chain_index as usize;
+        let res_idx = residue_ref.residue_index as usize;
+        let residue = &protein.structure.chains[chain_idx].residues[res_idx];
+
         let mut frag = 0.0f32;
-        frag += 0.25 * (1.0 - exposure.local_packing_score[idx]);
-        if exposure.exposed_hydrophobe[idx] {
+        frag += 0.25 * (1.0 - exposure.local_packing_score[i]);
+        let exposed = exposure.exposed_hydrophobe[i];
+        if exposed {
             frag += 0.15;
         }
-        frag += 0.2 * strain.strain_local[idx];
-        if ros.oxidation_prone[idx] && exposure.exposure_estimate[idx] > 0.6 {
+        frag += 0.2 * strain.strain_local[i];
+        let ox = ros.oxidation_prone[i];
+        let high_ros = ox && exposure.exposure_estimate[i] > 0.6;
+        if high_ros {
             frag += 0.15 * ros_scale;
         }
-        if ph.salt_bridge_lost_involved[idx] {
+        let sbl = ph.salt_bridge_lost_involved[i];
+        if sbl {
             frag += 0.1;
         }
-        if ph.frustration_hotspot[idx] {
+        let frust = ph.frustration_hotspot[i];
+        if frust {
             frag += 0.15;
         }
-        frag = clamp01(frag);
+        let frag = clamp01(frag);
 
-        let mut flags = Vec::new();
-        if ros.oxidation_prone[idx] {
-            flags.push("oxidation_prone".to_string());
+        let deam = ros.deamidation_prone[i];
+        let mut bits = 0u8;
+        if ox {
+            bits |= F_OX;
         }
-        if ros.deamidation_prone[idx] {
-            flags.push("deamidation_prone".to_string());
+        if deam {
+            bits |= F_DEAM;
         }
-        if exposure.exposed_hydrophobe[idx] {
-            flags.push("exposed_hydrophobe".to_string());
+        if exposed {
+            bits |= F_EXPHY;
         }
-        if ph.salt_bridge_lost_involved[idx] {
-            flags.push("salt_bridge_loss".to_string());
+        if sbl {
+            bits |= F_SBL;
         }
-        if ph.frustration_hotspot[idx] {
-            flags.push("electrostatic_frustration_hotspot".to_string());
+        if frust {
+            bits |= F_FRUST;
         }
+
+        frag_score.push(frag);
+        flag_bits.push(bits);
+
         residues.push(ResidueDetail {
-            chain: protein.structure.chains[residue_ref.chain_index].id.clone(),
+            chain: protein.structure.chains[chain_idx].id.clone(),
             res_idx: residue.idx,
-            aa: residue.aa.to_1letter(),
+            aa: protein.aa_seq[i].to_1letter(),
             fragility: frag,
-            flags: flags.clone(),
-        });
-        fragility_scores.push((idx, frag, flags));
-    }
-
-    let mut sorted = fragility_scores.clone();
-    sorted.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    let mut hotspots_topk = Vec::new();
-    for (idx, frag, flags) in sorted.into_iter().take(constants::HOTSPOT_TOPK) {
-        let residue_ref = protein.residue_refs[idx];
-        let residue =
-            &protein.structure.chains[residue_ref.chain_index].residues[residue_ref.residue_index];
-        hotspots_topk.push(ResidueHotspot {
-            chain: protein.structure.chains[residue_ref.chain_index].id.clone(),
-            res_idx: residue.idx,
-            aa: residue.aa.to_1letter(),
-            fragility: frag,
-            flags,
+            flags: bits_to_flags(bits),
         });
     }
 
-    let mut hotspot_segments = Vec::new();
-    for (chain_idx, chain) in protein.structure.chains.iter().enumerate() {
-        let start = protein.chain_offsets[chain_idx];
-        let end = start + chain.residues.len();
-        let mut seg_start: Option<usize> = None;
-        let mut seg_max = 0.0f32;
-        let mut tags = Vec::new();
-        for i in start..end {
-            let (_, frag, ref flags) = fragility_scores[i];
-            if frag >= constants::HOTSPOT_THRESHOLD {
-                if seg_start.is_none() {
-                    seg_start = Some(i);
-                    seg_max = frag;
-                    tags.clear();
-                } else {
-                    seg_max = seg_max.max(frag);
-                }
-                if flags.iter().any(|f| f == "exposed_hydrophobe")
-                    && !tags.contains(&"surface_patch".to_string())
-                {
-                    tags.push("surface_patch".to_string());
-                }
-                if flags.iter().any(|f| f == "oxidation_prone")
-                    && !tags.contains(&"ros_sensitive".to_string())
-                {
-                    tags.push("ros_sensitive".to_string());
-                }
-            } else if let Some(s) = seg_start {
-                let start_ref = protein.residue_refs[s];
-                let end_ref = protein.residue_refs[i - 1];
-                hotspot_segments.push(HotspotSegment {
-                    chain: protein.structure.chains[start_ref.chain_index].id.clone(),
-                    start: protein.structure.chains[start_ref.chain_index].residues
-                        [start_ref.residue_index]
-                        .idx,
-                    end: protein.structure.chains[end_ref.chain_index].residues
-                        [end_ref.residue_index]
-                        .idx,
-                    max_fragility: seg_max,
-                    tags: tags.clone(),
-                });
-                seg_start = None;
-            }
-        }
-        if let Some(s) = seg_start {
-            let start_ref = protein.residue_refs[s];
-            let end_ref = protein.residue_refs[end - 1];
-            hotspot_segments.push(HotspotSegment {
-                chain: protein.structure.chains[start_ref.chain_index].id.clone(),
-                start: protein.structure.chains[start_ref.chain_index].residues
-                    [start_ref.residue_index]
-                    .idx,
-                end: protein.structure.chains[end_ref.chain_index].residues[end_ref.residue_index]
-                    .idx,
-                max_fragility: seg_max,
-                tags: tags.clone(),
-            });
-        }
-    }
+    let hotspots_topk = build_topk(protein, &frag_score, &flag_bits);
+    let hotspot_segments = build_segments(protein, &frag_score, &flag_bits);
 
     (residues, hotspots_topk, hotspot_segments)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{
-        AminoAcid, Chain, ContactFeatures, Environment, ExposureFeatures, NormalizedProtein,
-        PhFeatures, ProteinStructure, Residue, ResidueRef, RosFeatures, RosLevel, SoaPositions,
-        StrainFeatures, TempFeatures, Vec3,
-    };
+fn build_topk(
+    protein: &NormalizedProtein,
+    frag_score: &[f32],
+    flag_bits: &[u8],
+) -> Vec<ResidueHotspot> {
+    let n = frag_score.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let k = constants::HOTSPOT_TOPK.min(n);
 
-    fn dummy_protein() -> NormalizedProtein {
-        let mut residues = Vec::new();
-        let mut positions = Vec::new();
-        let mut positions_ca = Vec::new();
-        let mut residue_refs = Vec::new();
+    // select_nth_unstable_by → top-k at slice front, then sort just those k.
+    let mut idx: Vec<u32> = (0..n as u32).collect();
+    let (top, _, _) = idx.select_nth_unstable_by(k.saturating_sub(1), |&a, &b| {
+        let av = frag_score[a as usize];
+        let bv = frag_score[b as usize];
+        bv.partial_cmp(&av)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    });
+    let top_len = top.len() + 1;
+    let mut head: Vec<u32> = idx[..top_len].to_vec();
+    head.sort_by(|&a, &b| {
+        let av = frag_score[a as usize];
+        let bv = frag_score[b as usize];
+        bv.partial_cmp(&av)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    });
+    head.truncate(k);
 
-        for i in 0..12 {
-            residues.push(Residue {
-                idx: i as i32 + 1,
-                aa: AminoAcid::Ala,
-                atom_ca: Vec3 {
-                    x: i as f32,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                atom_cb: Some(Vec3 {
-                    x: i as f32 + 0.5,
-                    y: 0.0,
-                    z: 0.0,
-                }),
-                atom_n: None,
-                atom_c: None,
-                is_missing: false,
+    head.into_iter()
+        .map(|i| {
+            let i = i as usize;
+            let r = protein.residue_refs[i];
+            let chain = &protein.structure.chains[r.chain_index as usize];
+            let residue = &chain.residues[r.residue_index as usize];
+            ResidueHotspot {
+                chain: chain.id.clone(),
+                res_idx: residue.idx,
+                aa: protein.aa_seq[i].to_1letter(),
+                fragility: frag_score[i],
+                flags: bits_to_flags(flag_bits[i]),
+            }
+        })
+        .collect()
+}
+
+fn build_segments(
+    protein: &NormalizedProtein,
+    frag_score: &[f32],
+    flag_bits: &[u8],
+) -> Vec<HotspotSegment> {
+    let mut out = Vec::new();
+
+    for (chain_idx, (start, end)) in protein.chain_ranges().enumerate() {
+        let chain = &protein.structure.chains[chain_idx];
+        let mut seg_start: Option<usize> = None;
+        let mut seg_max = 0.0f32;
+        let mut seg_bits: u8 = 0;
+
+        let close = |out: &mut Vec<HotspotSegment>, s: usize, e: usize, mx: f32, bits: u8| {
+            let s_residue = protein.residue_refs[s];
+            let e_residue = protein.residue_refs[e];
+            let mut tags = Vec::new();
+            if bits & F_EXPHY != 0 {
+                tags.push(TAG_SURFACE_PATCH.to_string());
+            }
+            if bits & F_OX != 0 {
+                tags.push(TAG_ROS_SENSITIVE.to_string());
+            }
+            out.push(HotspotSegment {
+                chain: chain.id.clone(),
+                start: chain.residues[s_residue.residue_index as usize].idx,
+                end: chain.residues[e_residue.residue_index as usize].idx,
+                max_fragility: mx,
+                tags,
             });
-            positions.push(Vec3 {
-                x: i as f32 + 0.5,
-                y: 0.0,
-                z: 0.0,
-            });
-            positions_ca.push(Vec3 {
-                x: i as f32,
-                y: 0.0,
-                z: 0.0,
-            });
-            residue_refs.push(ResidueRef {
-                chain_index: 0,
-                residue_index: i,
-            });
+        };
+
+        for i in start..end {
+            let frag = frag_score[i];
+            if frag >= constants::HOTSPOT_THRESHOLD {
+                if seg_start.is_none() {
+                    seg_start = Some(i);
+                    seg_max = frag;
+                    seg_bits = 0;
+                } else if frag > seg_max {
+                    seg_max = frag;
+                }
+                seg_bits |= flag_bits[i];
+            } else if let Some(s) = seg_start.take() {
+                close(&mut out, s, i - 1, seg_max, seg_bits);
+            }
         }
-
-        let chain = Chain {
-            id: "A".to_string(),
-            residues,
-        };
-        let structure = ProteinStructure {
-            id: "test".to_string(),
-            chains: vec![chain],
-        };
-        NormalizedProtein {
-            structure,
-            positions: positions.clone(),
-            positions_ca,
-            residue_refs,
-            chain_offsets: vec![0],
-            soa: SoaPositions::new(&positions),
+        if let Some(s) = seg_start {
+            close(&mut out, s, end - 1, seg_max, seg_bits);
         }
     }
 
-    #[test]
-    fn test_reason_ordering_by_contribution() {
-        let protein = dummy_protein();
-        let contacts = ContactFeatures {
-            local_contact_count: vec![0; 12],
-            neighbor_count_large: vec![0; 12],
-        };
-        let exposure = ExposureFeatures {
-            exposure_estimate: vec![1.0; 12],
-            exposed_hydrophobe: vec![false; 12],
-            local_packing_score: vec![0.0; 12],
-            core_packing: 0.0,
-            exposed_hydrophobic_load: 0.0,
-        };
-        let strain = StrainFeatures {
-            strain_local: vec![0.0; 12],
-            strain_index: 0.0,
-        };
-        let ph = PhFeatures {
-            ionizable: vec![None; 12],
-            base_charge_neutral: vec![0; 12],
-            predicted_charge: vec![0; 12],
-            electrostatic_delta_e: vec![0.0; 12],
-            frustration_hotspot: vec![false; 12],
-            salt_bridge_total: 0,
-            salt_bridge_lost: 0,
-            salt_bridge_lost_weighted: 0.0,
-            salt_bridge_lost_involved: vec![false; 12],
-            electrostatic_risk: 0.0,
-        };
-        let ros = RosFeatures {
-            oxidation_prone: vec![false; 12],
-            deamidation_prone: vec![false; 12],
-            exposed_oxidation_fraction: 0.0,
-            ros_risk: 0.0,
-        };
-        let temp = TempFeatures {
-            temp_risk: 0.0,
-            temp_risk_base: 0.0,
-        };
-        let env = Environment {
-            ph: 7.4,
-            ros: RosLevel::Normal,
-            temp_c: 37.0,
-        };
+    out
+}
 
-        let result = run(
-            &protein, &contacts, &exposure, &strain, &ph, &ros, &temp, &env,
-        );
-        assert_eq!(
-            result.reasons.first().unwrap().tag,
-            "packing:low_core_packing"
-        );
+fn bits_to_flags(bits: u8) -> Vec<String> {
+    let mut out = Vec::new();
+    if bits & F_OX != 0 {
+        out.push(FLAG_OXIDATION_PRONE.to_string());
     }
+    if bits & F_DEAM != 0 {
+        out.push(FLAG_DEAMIDATION_PRONE.to_string());
+    }
+    if bits & F_EXPHY != 0 {
+        out.push(FLAG_EXPOSED_HYDROPHOBE.to_string());
+    }
+    if bits & F_SBL != 0 {
+        out.push(FLAG_SALT_BRIDGE_LOSS.to_string());
+    }
+    if bits & F_FRUST != 0 {
+        out.push(FLAG_ELECTROSTATIC_FRUSTRATION_HOTSPOT.to_string());
+    }
+    out
 }

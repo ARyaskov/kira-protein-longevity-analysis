@@ -1,26 +1,25 @@
 use crate::model::{ExposureFeatures, NormalizedProtein, RosFeatures, RosLevel, constants};
 
 pub fn run(protein: &NormalizedProtein, exposure: &ExposureFeatures, ros: RosLevel) -> RosFeatures {
-    let mut oxidation_prone = Vec::with_capacity(protein.positions.len());
-    let mut deamidation_prone = Vec::with_capacity(protein.positions.len());
+    let n = protein.positions.len();
+    let mut oxidation_prone = Vec::with_capacity(n);
+    let mut deamidation_prone = Vec::with_capacity(n);
     let mut exposed_ox = 0usize;
 
-    for (idx, residue_ref) in protein.residue_refs.iter().enumerate() {
-        let residue =
-            &protein.structure.chains[residue_ref.chain_index].residues[residue_ref.residue_index];
-        let ox = residue.aa.is_oxidation_prone();
-        let deam = residue.aa.is_deamidation_prone();
+    for (i, &aa) in protein.aa_seq.iter().enumerate() {
+        let ox = aa.is_oxidation_prone();
+        let deam = aa.is_deamidation_prone();
         oxidation_prone.push(ox);
         deamidation_prone.push(deam);
-        if ox && exposure.exposure_estimate[idx] > 0.6 {
+        if ox && exposure.exposure_estimate[i] > 0.6 {
             exposed_ox += 1;
         }
     }
 
-    let exposed_oxidation_fraction = if protein.positions.is_empty() {
+    let exposed_oxidation_fraction = if n == 0 {
         0.0
     } else {
-        exposed_ox as f32 / protein.positions.len() as f32
+        exposed_ox as f32 / n as f32
     };
 
     let scale = match ros {

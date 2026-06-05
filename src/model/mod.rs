@@ -2,50 +2,17 @@ use serde::{Deserialize, Serialize};
 
 pub mod constants;
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-pub struct Vec3 {
-    pub x: f32,
-    pub y: f32,
-    pub z: f32,
-}
+pub use glam::Vec3;
 
-impl Vec3 {
-    pub fn sub(self, other: Vec3) -> Vec3 {
-        Vec3 {
-            x: self.x - other.x,
-            y: self.y - other.y,
-            z: self.z - other.z,
-        }
-    }
-
-    pub fn add(self, other: Vec3) -> Vec3 {
-        Vec3 {
-            x: self.x + other.x,
-            y: self.y + other.y,
-            z: self.z + other.z,
-        }
-    }
-
-    pub fn dot(self, other: Vec3) -> f32 {
-        self.x * other.x + self.y * other.y + self.z * other.z
-    }
-
-    pub fn norm(self) -> f32 {
-        self.dot(self).sqrt()
-    }
-
-    pub fn scale(self, s: f32) -> Vec3 {
-        Vec3 {
-            x: self.x * s,
-            y: self.y * s,
-            z: self.z * s,
-        }
-    }
+#[inline]
+pub fn normalize_or_self(v: Vec3) -> Vec3 {
+    v.normalize_or(v)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
 pub enum AminoAcid {
-    Ala,
+    Ala = 0,
     Arg,
     Asn,
     Asp,
@@ -69,6 +36,25 @@ pub enum AminoAcid {
 }
 
 impl AminoAcid {
+    const FLAGS: [u8; 21] = {
+        const HYDRO: u8 = 0b001;
+        const OX: u8 = 0b010;
+        const DEAM: u8 = 0b100;
+        let mut t = [0u8; 21];
+        t[AminoAcid::Ala as usize] |= HYDRO;
+        t[AminoAcid::Val as usize] |= HYDRO;
+        t[AminoAcid::Ile as usize] |= HYDRO;
+        t[AminoAcid::Leu as usize] |= HYDRO;
+        t[AminoAcid::Met as usize] |= HYDRO | OX;
+        t[AminoAcid::Phe as usize] |= HYDRO;
+        t[AminoAcid::Trp as usize] |= HYDRO | OX;
+        t[AminoAcid::Tyr as usize] |= HYDRO | OX;
+        t[AminoAcid::Cys as usize] |= HYDRO | OX;
+        t[AminoAcid::Asn as usize] |= DEAM;
+        t[AminoAcid::Gln as usize] |= DEAM;
+        t
+    };
+
     pub fn from_3letter(code: &str) -> AminoAcid {
         match code.trim() {
             "ALA" => AminoAcid::Ala,
@@ -121,30 +107,19 @@ impl AminoAcid {
         }
     }
 
+    #[inline]
     pub fn is_hydrophobic(self) -> bool {
-        matches!(
-            self,
-            AminoAcid::Ala
-                | AminoAcid::Val
-                | AminoAcid::Ile
-                | AminoAcid::Leu
-                | AminoAcid::Met
-                | AminoAcid::Phe
-                | AminoAcid::Trp
-                | AminoAcid::Tyr
-                | AminoAcid::Cys
-        )
+        Self::FLAGS[self as usize] & 0b001 != 0
     }
 
+    #[inline]
     pub fn is_oxidation_prone(self) -> bool {
-        matches!(
-            self,
-            AminoAcid::Met | AminoAcid::Cys | AminoAcid::Trp | AminoAcid::Tyr
-        )
+        Self::FLAGS[self as usize] & 0b010 != 0
     }
 
+    #[inline]
     pub fn is_deamidation_prone(self) -> bool {
-        matches!(self, AminoAcid::Asn | AminoAcid::Gln)
+        Self::FLAGS[self as usize] & 0b100 != 0
     }
 }
 
@@ -196,11 +171,12 @@ pub struct Environment {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ResidueRef {
-    pub chain_index: usize,
-    pub residue_index: usize,
+    pub chain_index: u32,
+    pub residue_index: u32,
 }
 
-#[derive(Debug, Clone)]
+/// SoA β-carbon positions for the SIMD distance kernels.
+#[derive(Debug, Clone, Default)]
 pub struct SoaPositions {
     pub x: Vec<f32>,
     pub y: Vec<f32>,
@@ -208,10 +184,11 @@ pub struct SoaPositions {
 }
 
 impl SoaPositions {
-    pub fn new(points: &[Vec3]) -> Self {
-        let mut x = Vec::with_capacity(points.len());
-        let mut y = Vec::with_capacity(points.len());
-        let mut z = Vec::with_capacity(points.len());
+    pub fn from_points(points: &[Vec3]) -> Self {
+        let n = points.len();
+        let mut x = Vec::with_capacity(n);
+        let mut y = Vec::with_capacity(n);
+        let mut z = Vec::with_capacity(n);
         for p in points {
             x.push(p.x);
             y.push(p.y);
@@ -227,8 +204,20 @@ pub struct NormalizedProtein {
     pub positions: Vec<Vec3>,
     pub positions_ca: Vec<Vec3>,
     pub residue_refs: Vec<ResidueRef>,
-    pub chain_offsets: Vec<usize>,
+    /// Parallel to `positions` / `residue_refs`.
+    pub aa_seq: Vec<AminoAcid>,
+    /// `chains.len() + 1` entries; trailing value equals `positions.len()`.
+    pub chain_offsets: Vec<u32>,
     pub soa: SoaPositions,
+}
+
+impl NormalizedProtein {
+    #[inline]
+    pub fn chain_ranges(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.chain_offsets
+            .windows(2)
+            .map(|w| (w[0] as usize, w[1] as usize))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -259,8 +248,11 @@ pub struct PhFeatures {
     pub predicted_charge: Vec<i8>,
     pub electrostatic_delta_e: Vec<f32>,
     pub frustration_hotspot: Vec<bool>,
+    /// Aggregate salt-bridge strength at neutral pH, scaled ×1000 (not a count).
     pub salt_bridge_total: usize,
+    /// Strength that disappears at the requested pH, scaled ×1000.
     pub salt_bridge_lost: usize,
+    /// Unrounded counterpart to `salt_bridge_lost`.
     pub salt_bridge_lost_weighted: f32,
     pub salt_bridge_lost_involved: Vec<bool>,
     pub electrostatic_risk: f32,

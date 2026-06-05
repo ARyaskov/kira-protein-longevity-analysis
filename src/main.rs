@@ -8,7 +8,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Analyze(args) => {
-            let pipeline = Pipeline::new(args.clone())?;
+            let pipeline = Pipeline::new(&args)?;
             pipeline.run(args)
         }
         Commands::Version => {
